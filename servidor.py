@@ -3,15 +3,16 @@ from flask_cors import CORS
 import requests
 import random
 import os
+from datetime import datetime
 
 app = Flask(__name__)
 CORS(app)
 
-# NUEVO: Tu llave maestra de Firebase
 FIREBASE_URL = "https://goo-base-datos-default-rtdb.firebaseio.com"
 
-# Memoria del viaje
+# Memoria del viaje con ID único
 viaje_actual = {
+    "id": "",
     "estado": "inactivo",
     "pasajero": "",
     "origen": "",
@@ -61,6 +62,7 @@ def cotizar_viaje():
     precio_por_km = 8.50 
     precio_bruto = tarifa_base + (distancia_total * precio_por_km)
     
+    # Retención de impuestos aplicable a plataformas en México
     porcentaje_retencion = 0.101 
     impuestos_retenidos = precio_bruto * porcentaje_retencion
     ganancia_conductor = precio_bruto - impuestos_retenidos
@@ -76,16 +78,28 @@ def cotizar_viaje():
 def pedir_viaje():
     global viaje_actual
     datos = request.get_json()
+    
+    # Generamos un ID único basado en la fecha y hora
+    id_viaje = "viaje_" + str(int(datetime.now().timestamp()))
+    
+    viaje_actual["id"] = id_viaje
     viaje_actual["estado"] = "buscando"
-    viaje_actual["pasajero"] = datos.get("nombre_pasajero", "Pasajero GOO")
-    viaje_actual["origen"] = datos.get("origen", "Ubicación actual")
+    viaje_actual["pasajero"] = datos.get("nombre_pasajero", "Usuaria GOO")
+    viaje_actual["origen"] = datos.get("origen", "Ubicación GPS")
     viaje_actual["destino"] = datos.get("destino", "Destino")
     viaje_actual["conductor"] = ""
     viaje_actual["precio_total"] = datos.get("precio_acordado", 0)
     viaje_actual["ganancia_neta"] = datos.get("ganancia_neta", 0)
     viaje_actual["metodo_pago"] = datos.get("metodo_pago", "efectivo")
     viaje_actual["pin"] = str(random.randint(1000, 9999))
-    return jsonify({"mensaje": "Viaje solicitado."})
+    
+    # RESPALDO INMEDIATO: Guardamos en la carpeta de 'viajes_activos'
+    try:
+        requests.put(f"{FIREBASE_URL}/viajes_activos/{id_viaje}.json", json=viaje_actual)
+    except Exception as e:
+        print("Error en Firebase:", e)
+        
+    return jsonify({"mensaje": "Viaje solicitado y respaldado."})
 
 @app.route('/revisar_radar', methods=['GET'])
 def revisar_radar():
@@ -117,6 +131,14 @@ def aceptar_viaje():
     if viaje_actual["estado"] == "buscando":
         viaje_actual["estado"] = "aceptado"
         viaje_actual["conductor"] = "Trackman" 
+        
+        # ACTUALIZAMOS EL RESPALDO: El viaje ya tiene conductor
+        try:
+            requests.patch(f"{FIREBASE_URL}/viajes_activos/{viaje_actual['id']}.json", 
+                         json={"estado": "aceptado", "conductor": "Trackman"})
+        except Exception as e:
+            pass
+            
         return jsonify({"mensaje": "¡Viaje aceptado!"})
     return jsonify({"mensaje": "El viaje ya no está disponible."}), 400
 
@@ -125,6 +147,13 @@ def conductor_llegado():
     global viaje_actual
     if viaje_actual["estado"] == "aceptado":
         viaje_actual["estado"] = "afuera"
+        
+        try:
+            requests.patch(f"{FIREBASE_URL}/viajes_activos/{viaje_actual['id']}.json", 
+                         json={"estado": "afuera"})
+        except Exception as e:
+            pass
+            
         return jsonify({"mensaje": "Señal enviada al pasajero."})
     return jsonify({"mensaje": "No puedes hacer esto ahora."}), 400
 
@@ -143,15 +172,35 @@ def estado_viaje():
 def terminar_viaje():
     global viaje_actual
     
-    # LA MAGIA: Guardamos el historial en Firebase antes de borrar la memoria temporal
-    if viaje_actual["estado"] != "inactivo":
+    if viaje_actual["estado"] != "inactivo" and viaje_actual["id"] != "":
+        id_viaje = viaje_actual["id"]
+        precio_bruto = viaje_actual["precio_total"]
+        impuestos_mx = round(precio_bruto * 0.101, 2)
+        
+        # 1. Armamos el registro financiero impecable
+        registro_finanzas = {
+            "fecha": str(datetime.now()),
+            "conductor": viaje_actual["conductor"],
+            "metodo_pago": viaje_actual["metodo_pago"],
+            "precio_bruto": precio_bruto,
+            "impuestos_retenidos": impuestos_mx,
+            "ganancia_neta": viaje_actual["ganancia_neta"]
+        }
+        
         try:
-            requests.post(f"{FIREBASE_URL}/historial_viajes.json", json=viaje_actual)
-            print("💾 Viaje guardado en Firebase exitosamente")
+            # 2. ARCHIVO PERMANENTE: Movemos el viaje al historial y a finanzas
+            requests.put(f"{FIREBASE_URL}/historial_viajes/{id_viaje}.json", json=viaje_actual)
+            requests.put(f"{FIREBASE_URL}/finanzas/{id_viaje}.json", json=registro_finanzas)
+            
+            # 3. LIMPIEZA: Borramos el viaje de la carpeta de activos
+            requests.delete(f"{FIREBASE_URL}/viajes_activos/{id_viaje}.json")
+            print(f"💾 Viaje {id_viaje} archivado correctamente.")
         except Exception as e:
-            print("Error al guardar en Firebase:", e)
+            print("Error al archivar en Firebase:", e)
 
+    # Reiniciamos la memoria para el siguiente cliente
     viaje_actual = {
+        "id": "",
         "estado": "inactivo",
         "pasajero": "",
         "origen": "",
@@ -189,7 +238,7 @@ def rastrear_viaje(pin_viaje):
         <div id="mapa"></div>
         <div class="info-panel">
             <div>VIAJE SEGURO EN CURSO</div>
-            <div class="conductor">Conductor: Trackman</div>
+            <div class="conductor">Conductor: {viaje_actual["conductor"]}</div>
             <div class="placas">Moto GOO | Placas: GOO-123</div>
             <p>La ubicación se actualiza en vivo cada 3 segundos.</p>
         </div>
