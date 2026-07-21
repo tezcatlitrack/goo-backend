@@ -2,9 +2,13 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 import requests
 import random
+import os
 
 app = Flask(__name__)
 CORS(app)
+
+# NUEVO: Tu llave maestra de Firebase
+FIREBASE_URL = "https://goo-base-datos-default-rtdb.firebaseio.com"
 
 # Memoria del viaje
 viaje_actual = {
@@ -19,9 +23,9 @@ viaje_actual = {
     "pin": ""
 }
 
-# NUEVO: Memoria de tu ubicación en tiempo real
+# Memoria de tu ubicación en tiempo real
 conductor_actual = {
-    "lat": 19.4326, # Coordenada inicial por defecto (Zócalo CDMX)
+    "lat": 19.4326, 
     "lon": -99.1332
 }
 
@@ -45,7 +49,6 @@ def cotizar_viaje():
     lon_destino = datos.get("lon_destino", -99.1452)
     lat_destino = datos.get("lat_destino", 19.4426)
     
-    # LA MAGIA: Ya no simulamos, usamos tu antena GPS real
     lon_conductor = conductor_actual["lon"]
     lat_conductor = conductor_actual["lat"]
 
@@ -86,14 +89,12 @@ def pedir_viaje():
 
 @app.route('/revisar_radar', methods=['GET'])
 def revisar_radar():
-    # NUEVO: Atrapamos tus coordenadas reales cada que el radar da una vuelta
     lat = request.args.get('lat')
     lon = request.args.get('lon')
     
     if lat and lon:
         conductor_actual["lat"] = float(lat)
         conductor_actual["lon"] = float(lon)
-        # print(f"📍 Satélite: Trackman está en {lat}, {lon}") # Quita el # al inicio de esta línea si quieres ver tus coordenadas en la terminal
 
     if viaje_actual["estado"] == "buscando":
         return jsonify({
@@ -137,14 +138,37 @@ def estado_viaje():
         "precio_total": viaje_actual["precio_total"], 
         "ganancia_neta": viaje_actual["ganancia_neta"] 
     })
-# NUEVO: EL MODO SEGURO (PÁGINA WEB PARA LA FAMILIA)
+
+@app.route('/terminar_viaje', methods=['POST'])
+def terminar_viaje():
+    global viaje_actual
+    
+    # LA MAGIA: Guardamos el historial en Firebase antes de borrar la memoria temporal
+    if viaje_actual["estado"] != "inactivo":
+        try:
+            requests.post(f"{FIREBASE_URL}/historial_viajes.json", json=viaje_actual)
+            print("💾 Viaje guardado en Firebase exitosamente")
+        except Exception as e:
+            print("Error al guardar en Firebase:", e)
+
+    viaje_actual = {
+        "estado": "inactivo",
+        "pasajero": "",
+        "origen": "",
+        "destino": "",
+        "conductor": "",
+        "precio_total": 0,
+        "ganancia_neta": 0,
+        "metodo_pago": "efectivo",
+        "pin": ""
+    }
+    return jsonify({"mensaje": "Viaje finalizado."})
+
 @app.route('/viaje/<pin_viaje>', methods=['GET'])
 def rastrear_viaje(pin_viaje):
-    # Si el viaje no está activo o el PIN es incorrecto, no mostramos nada
     if viaje_actual["estado"] == "inactivo" or viaje_actual["pin"] != pin_viaje:
         return "<h1>Este viaje ha terminado o el enlace es inválido.</h1>", 404
 
-    # Generamos una página web simple con el mapa en vivo de Trackman
     html_mapa = f"""
     <!DOCTYPE html>
     <html>
@@ -170,18 +194,15 @@ def rastrear_viaje(pin_viaje):
             <p>La ubicación se actualiza en vivo cada 3 segundos.</p>
         </div>
         <script>
-            // Iniciamos el mapa
             var map = L.map('mapa').setView([{conductor_actual["lat"]}, {conductor_actual["lon"]}], 16);
             L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png').addTo(map);
             
-            // Ponemos el pin de la moto
             var motoIcon = L.icon({{
-                iconUrl: 'https://cdn-icons-png.flaticon.com/512/3753/3753229.png', // Iconito de moto
+                iconUrl: 'https://cdn-icons-png.flaticon.com/512/3753/3753229.png', 
                 iconSize: [40, 40]
             }});
             var marker = L.marker([{conductor_actual["lat"]}, {conductor_actual["lon"]}], {{icon: motoIcon}}).addTo(map);
 
-            // Recargamos la página cada 3 segundos para mover la moto en vivo
             setInterval(function() {{
                 location.reload();
             }}, 3000);
@@ -190,24 +211,8 @@ def rastrear_viaje(pin_viaje):
     </html>
     """
     return html_mapa
-@app.route('/terminar_viaje', methods=['POST'])
-def terminar_viaje():
-    global viaje_actual
-    viaje_actual = {
-        "estado": "inactivo",
-        "pasajero": "",
-        "origen": "",
-        "destino": "",
-        "conductor": "",
-        "precio_total": 0,
-        "ganancia_neta": 0,
-        "metodo_pago": "efectivo",
-        "pin": ""
-    }
-    return jsonify({"mensaje": "Viaje finalizado."})
 
 if __name__ == '__main__':
-    import os
     puerto = int(os.environ.get("PORT", 5000))
     print(f"🚀 Centro de Mando GPS encendido en el puerto {puerto}...")
     app.run(host='0.0.0.0', port=puerto)
